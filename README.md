@@ -207,6 +207,7 @@ The extension recognizes screenshots from various tools:
 
 **macOS:**
 - English: `Screenshot ...`
+- CleanShot X: `CleanShot 2026-04-17 at 14.27.29`
 - French: `Capture ...`
 - German: `Bildschirmfoto ...`
 - Spanish: `Captura ...`

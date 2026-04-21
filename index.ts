@@ -71,7 +71,7 @@
  *   See README for details.
  */
 
-import { execSync } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -95,6 +95,13 @@ interface ScreenshotInfo {
 	size: number;
 }
 
+interface StagedImage {
+	sourcePath: string;
+	type: "image";
+	mimeType: string;
+	data: string;
+}
+
 interface SourceTab {
 	label: string;
 	pattern: string;
@@ -108,6 +115,7 @@ interface Config {
 const SCREENSHOT_PATTERNS = [
 	// macOS patterns
 	/^Screenshot\s/i, // English: "Screenshot 2024-01-30..."
+	/^CleanShot\s/i, // CleanShot X: "CleanShot 2026-04-17 at 14.27.29"
 	/^Capture\s/i, // French: "Capture d'ecran..."
 	/^Scherm/i, // Dutch: "Schermafbeelding..."
 	/^Bildschirmfoto/i, // German
@@ -190,9 +198,11 @@ function getDefaultScreenshotDir(): string {
 function openFile(path: string): void {
 	try {
 		if (isMacOS) {
-			execSync(`open "${path}"`);
+			const child = spawn("open", [path], { detached: true, stdio: "ignore" });
+			child.unref();
 		} else if (isLinux) {
-			execSync(`xdg-open "${path}" &`);
+			const child = spawn("xdg-open", [path], { detached: true, stdio: "ignore" });
+			child.unref();
 		}
 	} catch {
 		// Ignore errors
@@ -267,12 +277,12 @@ function getScreenshotsFromGlob(pattern: string): ScreenshotInfo[] {
 		const files = globSync(expandedPattern, { nodir: true });
 
 		return files
-			.filter((path) => {
+			.filter((path: string) => {
 				// Only include image files
 				const ext = path.toLowerCase();
 				return ext.endsWith(".png") || ext.endsWith(".jpg") || ext.endsWith(".jpeg") || ext.endsWith(".webp");
 			})
-			.map((path) => {
+			.map((path: string) => {
 				try {
 					const stats = statSync(path);
 					return {
@@ -285,7 +295,7 @@ function getScreenshotsFromGlob(pattern: string): ScreenshotInfo[] {
 					return null;
 				}
 			})
-			.filter((f): f is ScreenshotInfo => f !== null);
+			.filter((f: ScreenshotInfo | null): f is ScreenshotInfo => f !== null);
 	} catch {
 		return [];
 	}
@@ -382,7 +392,7 @@ export default function screenshotsExtension(pi: ExtensionAPI) {
 	const config = loadConfig();
 
 	// Staged images waiting to be sent with the next user message
-	let stagedImages: ImageContent[] = [];
+	let stagedImages: StagedImage[] = [];
 	// Track staged paths at module level so picker can show ✓ on reopening
 	let stagedPaths = new Set<string>();
 
@@ -414,7 +424,7 @@ export default function screenshotsExtension(pi: ExtensionAPI) {
 		}
 
 		// Attach staged images to the user's message
-		const imagesToAttach = [...stagedImages];
+		const imagesToAttach = stagedImages.map(({ sourcePath: _sourcePath, ...image }) => image);
 		stagedImages = []; // Clear staged images
 		stagedPaths.clear(); // Clear staged paths so picker doesn't show old ✓ state
 
@@ -639,17 +649,16 @@ export default function screenshotsExtension(pi: ExtensionAPI) {
 				return true;
 			}
 
+			function unstageScreenshotPath(path: string): void {
+				stagedImages = stagedImages.filter((image) => image.sourcePath !== path);
+				alreadyStaged.delete(path);
+				stagedPaths.delete(path);
+			}
+
 			// Helper to toggle stage/unstage a screenshot
 			function toggleStageScreenshot(screenshot: ScreenshotInfo): void {
 				if (alreadyStaged.has(screenshot.path)) {
-					// Unstage - remove from stagedImages, alreadyStaged, and stagedPaths
-					const pathsArray = [...alreadyStaged];
-					const pathIndex = pathsArray.indexOf(screenshot.path);
-					if (pathIndex !== -1) {
-						stagedImages.splice(pathIndex, 1);
-					}
-					alreadyStaged.delete(screenshot.path);
-					stagedPaths.delete(screenshot.path);
+					unstageScreenshotPath(screenshot.path);
 					return;
 				}
 
@@ -657,6 +666,7 @@ export default function screenshotsExtension(pi: ExtensionAPI) {
 				try {
 					const img = loadImageBase64(screenshot.path);
 					stagedImages.push({
+						sourcePath: screenshot.path,
 						type: "image",
 						mimeType: img.mimeType,
 						data: img.data,
@@ -1237,13 +1247,7 @@ export default function screenshotsExtension(pi: ExtensionAPI) {
 									thumbnails.delete(screenshot.path);
 									imageDimensionsCache.delete(screenshot.path);
 									if (alreadyStaged.has(screenshot.path)) {
-										const pathsArray = [...alreadyStaged];
-										const pathIndex = pathsArray.indexOf(screenshot.path);
-										if (pathIndex !== -1) {
-											stagedImages.splice(pathIndex, 1);
-										}
-										alreadyStaged.delete(screenshot.path);
-										stagedPaths.delete(screenshot.path);
+										unstageScreenshotPath(screenshot.path);
 									}
 								} catch {
 									// Silently fail for individual files
@@ -1436,13 +1440,7 @@ export default function screenshotsExtension(pi: ExtensionAPI) {
 
 							// Remove from alreadyStaged if it was staged
 							if (alreadyStaged.has(screenshot.path)) {
-								const pathsArray = [...alreadyStaged];
-								const pathIndex = pathsArray.indexOf(screenshot.path);
-								if (pathIndex !== -1) {
-									stagedImages.splice(pathIndex, 1);
-								}
-								alreadyStaged.delete(screenshot.path);
-								stagedPaths.delete(screenshot.path);
+								unstageScreenshotPath(screenshot.path);
 							}
 
 							// Remove from current tab's screenshots
